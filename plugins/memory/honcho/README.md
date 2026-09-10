@@ -193,10 +193,11 @@ For every key, resolution order is: **host block > root > env var > default**.
 | `peerName` | string | — | User peer identity |
 | `aiPeer` | string | host key | AI peer identity |
 
-Hermes sends `X-Honcho-Host: hermes/<version> (<platform>)` on Honcho requests so the
-backend you configured can tell Hermes traffic apart from other clients. This standard
-harness identifier contains the Hermes version but no per-user identifier, goes only to
-your Honcho instance (cloud or self-hosted), and does not add a separate request.
+Hermes identifies itself to the Honcho instance you configured (cloud or self-hosted) with two
+request headers. `X-Honcho-Host: hermes/<version> (<platform>)` names the harness.
+`X-Honcho-Agent-Model: <provider>/<model>` accompanies message and conclusion writes and names
+the LLM that produced the content being written; it follows `/model` switches and failover.
+Neither header carries a per-user identifier or adds a separate request.
 
 ### Identity Mapping (Gateway Multi-User)
 

@@ -17,12 +17,36 @@ from typing import Any, Callable, Dict, List, Optional
 
 from agent.memory_manager import sanitize_context
 from agent.memory_provider import MemoryProvider, is_trivial_prompt
-from plugins.memory.honcho.client import spawn_context_thread
+from plugins.memory.honcho.client import agent_model_header, spawn_context_thread
 from plugins.memory.honcho.dialectic import DialecticMixin
 from plugins.memory.honcho.tool_schemas import ALL_TOOL_SCHEMAS
 from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
+
+
+# Hermes session id -> "provider/model" that last answered it, from the post_api_request hook.
+# A module-level map rather than provider state: the hook runs on a bounded worker thread, and
+# re-registering a provider (one per agent in the gateway) drops the previous provider's hooks.
+_agent_models: dict[str, str] = {}
+_agent_models_lock = threading.Lock()
+_HEADER_TOKEN_RE = re.compile(r"[^A-Za-z0-9._/:@+-]")
+
+
+def _record_agent_model(**kwargs: Any) -> None:
+    session_id, model = kwargs.get("session_id"), kwargs.get("response_model") or kwargs.get("model")
+    if not session_id or not model:
+        return
+    provider = kwargs.get("provider")
+    value = _HEADER_TOKEN_RE.sub("-", (f"{provider}/{model}" if provider else str(model)).strip())[:200]
+    if value:
+        with _agent_models_lock:
+            _agent_models[str(session_id)] = value
+
+
+def _agent_model_for(session_id: str) -> str | None:
+    with _agent_models_lock:
+        return _agent_models.get(session_id)
 
 
 # Gateway-internal notifications arrive through the same user-role channel as genuine
@@ -145,6 +169,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._init_auth_failure: Optional[str] = None
         self._init_auth_notice_emitted = False
         self._cron_skipped = False  # cron and flush contexts disable the plugin entirely
+        self._hermes_session_id: str = ""  # key into _agent_models (post_api_request records)
 
     @property
     def name(self) -> str:
@@ -187,6 +212,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
     def initialize(self, session_id: str, **kwargs) -> None:
         """Configure recall settings and start (or defer) Honcho session creation."""
         self._recall_generation = object()
+        self._hermes_session_id = session_id or ""
         try:
             agent_context, platform = kwargs.get("agent_context", ""), kwargs.get("platform", "cli")
             if agent_context in {"cron", "flush"} or platform == "cron":
@@ -558,6 +584,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
     def on_session_switch(self, new_session_id: str, **kwargs) -> None:
         """Discard in-flight recall even when the configured backend session is pinned."""
         self._recall_generation = object()
+        self._hermes_session_id = new_session_id or self._hermes_session_id
 
     # ----- Writes -----
 
@@ -617,6 +644,8 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
 
         def _sync():
             session = self._manager.get_or_create(self._session_key)
+            if model := _agent_model_for(self._hermes_session_id):
+                session.agent_model = model
             for role, content in (("user", clean_user_content), ("assistant", clean_assistant_content)):
                 for chunk in self._chunk_message(content, msg_limit) if content else ():
                     session.add_message(role, chunk)
@@ -649,8 +678,11 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             return
         if not self._writes_enabled() or not self._ready_or_kick_init():
             return
-        self._memwrite_thread = self._spawn_write(lambda: self._manager.create_conclusion(self._session_key, content),
-                                                  "honcho-memwrite", "Honcho memory mirror failed: %s")
+        def _write():
+            with agent_model_header(_agent_model_for(self._hermes_session_id)):
+                self._manager.create_conclusion(self._session_key, content)
+
+        self._memwrite_thread = self._spawn_write(_write, "honcho-memwrite", "Honcho memory mirror failed: %s")
 
     def on_session_end(self, messages: List[Dict[str, Any]]) -> None:
         """Flush all pending messages to Honcho on session end."""
@@ -827,6 +859,8 @@ def register(ctx) -> None:
     from plugins.memory.query_rewrite import rewrite_memory_query
 
     ctx.register_memory_provider(HonchoMemoryProvider(query_rewriter=rewrite_memory_query))
+    # Which provider/model answered each Hermes session, for the X-Honcho-Agent-Model header.
+    ctx.register_hook("post_api_request", _record_agent_model)
 
 
 # ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----

@@ -8,6 +8,7 @@ flat/global fields, which win over defaults.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import ipaddress
 import json
@@ -23,6 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import urlparse
+
+import httpx
 
 from agent.secret_scope import get_secret
 from hermes_cli import __version__ as _HERMES_VERSION
@@ -44,6 +47,29 @@ HOST = "hermes"
 # Identifies the harness to the Honcho backend the user configured (host name, Hermes version,
 # platform). Carries no per-user identifier and adds no request.
 _HOST_HEADER = {"X-Honcho-Host": f"{HOST}/{_HERMES_VERSION} ({sys.platform})"}
+
+# X-Honcho-Agent-Model: the provider/model that produced the messages being written. One cached
+# client serves every session in the process (gateway chats pin different models), so it cannot
+# sit on default_headers: the flush binds it in context and an httpx request hook adds it.
+_AGENT_MODEL_HEADER = "X-Honcho-Agent-Model"
+_agent_model: contextvars.ContextVar[str | None] = contextvars.ContextVar("honcho_agent_model", default=None)
+
+
+@contextlib.contextmanager
+def agent_model_header(value: str | None):
+    """Send ``X-Honcho-Agent-Model: value`` on Honcho requests made inside the block (None: no header)."""
+    token = _agent_model.set(value)
+    try:
+        yield
+    finally:
+        _agent_model.reset(token)
+
+
+def _sdk_http_client(timeout: float) -> httpx.Client:
+    def inject(request: httpx.Request) -> None:
+        if model := _agent_model.get():
+            request.headers[_AGENT_MODEL_HEADER] = model
+    return httpx.Client(timeout=httpx.Timeout(timeout), event_hooks={"request": [inject]})
 
 
 def _sanitize_url(url: str | None) -> str | None:
@@ -588,7 +614,8 @@ def _build_client(config: HonchoClientConfig) -> "Honcho":
     explicit_key = _host_block(raw, config.host).get("apiKey") or raw.get("apiKey")
     api_key = "local" if _is_local_base_url(base_url) and not explicit_key else config.api_key
     kwargs: dict = {"workspace_id": config.workspace_id, "api_key": api_key, "environment": config.environment,
-                    "timeout": timeout, "default_headers": dict(_HOST_HEADER)}
+                    "timeout": timeout, "default_headers": dict(_HOST_HEADER),
+                    "http_client": _sdk_http_client(timeout)}
     if base_url:
         # The SDK's route builders already carry the version prefix ("/v3/..."), so
         # strip a trailing version segment from any base_url to avoid "/v3/v3/...".
