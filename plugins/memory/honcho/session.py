@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, TYPE_CHECKING
 
-from plugins.memory.honcho.client import get_honcho_client, spawn_context_thread
+from plugins.memory.honcho.client import agent_model_header, get_honcho_client, spawn_context_thread
 from plugins.memory.honcho.session_auth import HonchoAuthError, SessionAuthMixin
 from plugins.memory.honcho.session_context import SessionContextMixin
 from plugins.memory.honcho.session_migration import SessionMigrationMixin
@@ -37,6 +37,9 @@ class HonchoSession:
     created_at: datetime = field(default_factory=datetime.now)
     updated_at: datetime = field(default_factory=datetime.now)
     metadata: dict[str, Any] = field(default_factory=dict)
+    # provider/model that produced the pending messages; sent as X-Honcho-Agent-Model when they flush
+    # (set by the provider at sync time, so the async writer thread needs no context of its own).
+    agent_model: str | None = None
 
     def add_message(self, role: str, content: str, **kwargs: Any) -> None:
         """Add a message to the local cache."""
@@ -263,7 +266,9 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
             return len(honcho_messages)
 
         try:
-            logger.debug("Synced %d messages to Honcho for %s", self._authed_call("message sync", _sync_messages), session.key)
+            with agent_model_header(session.agent_model):
+                synced = self._authed_call("message sync", _sync_messages)
+            logger.debug("Synced %d messages to Honcho for %s", synced, session.key)
             ok = True
         except Exception as e:
             logger.error("Failed to sync messages to Honcho: %s", e)

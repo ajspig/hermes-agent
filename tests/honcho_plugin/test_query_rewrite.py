@@ -152,6 +152,7 @@ def test_session_prewarm_can_skip_query_rewrite():
 def test_register_injects_query_rewriter():
     ctx = SimpleNamespace(
         register_memory_provider=MagicMock(),
+        register_hook=MagicMock(),
     )
 
     register(ctx)
@@ -159,6 +160,8 @@ def test_register_injects_query_rewriter():
     provider = ctx.register_memory_provider.call_args.args[0]
     assert isinstance(provider, HonchoMemoryProvider)
     assert provider._query_rewriter is rewrite_memory_query
+    from plugins.memory.honcho import _record_agent_model
+    ctx.register_hook.assert_called_once_with("post_api_request", _record_agent_model)
 
 
 def test_config_defaults_keep_rewrite_opt_in_and_bound_first_turn_waits():

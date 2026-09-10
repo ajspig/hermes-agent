@@ -63,6 +63,12 @@ AI-native cross-session user modeling with dialectic reasoning, session-scoped c
 
 The auto-injected dialectic also scales its reasoning level by query length (longer query → deeper reasoning, capped at `reasoningLevelCap`); see [Query-Adaptive Reasoning Level](./honcho.md#query-adaptive-reasoning-level).
 
+Hermes identifies itself to the Honcho instance you configured with two request headers:
+`X-Honcho-Host: hermes/<version> (<platform>)` for the harness, and
+`X-Honcho-Agent-Model: <provider>/<model>` on message and conclusion writes, naming the LLM
+that produced the content being written (so it follows model switches). Neither carries a
+per-user identifier or adds a separate request.
+
 **Setup Wizard:**
 ```bash
 hermes memory setup        # select "honcho" — runs the Honcho-specific post-setup
