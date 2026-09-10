@@ -193,6 +193,11 @@ For every key, resolution order is: **host block > root > env var > default**.
 | `peerName` | string | — | User peer identity |
 | `aiPeer` | string | host key | AI peer identity |
 
+Hermes sends `X-Honcho-Host: hermes/<version> (<platform>)` on Honcho requests so the
+backend you configured can tell Hermes traffic apart from other clients. This standard
+harness identifier contains the Hermes version but no per-user identifier, goes only to
+your Honcho instance (cloud or self-hosted), and does not add a separate request.
+
 ### Identity Mapping (Gateway Multi-User)
 
 In gateway deployments (Telegram, Discord, Slack, etc.) each user arrives with a platform-native runtime ID (Telegram UID, Discord snowflake, Slack user). These three keys control how those runtime IDs map to Honcho peers. The resolver is config-driven and deterministic — no automatic merging or runtime inference.
